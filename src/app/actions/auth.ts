@@ -1,6 +1,7 @@
 "use server";
 
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -17,12 +18,51 @@ const safeNext = (n: FormDataEntryValue | null) => {
   return s.startsWith("/") && !s.startsWith("//") ? s : "/";
 };
 
+
+const authAttempts = new Map<string, { count: number; until: number }>();
+
+async function clientIp(): Promise<string> {
+  const h = await headers();
+  const real = h.get("x-real-ip")?.trim();
+  if (real) return real.slice(0, 64);
+  const xff = h.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff.split(",").map((x) => x.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1].slice(0, 64);
+  }
+  return "local";
+}
+
+function isRateLimited(key: string, max: number): boolean {
+  const now = Date.now();
+  const e = authAttempts.get(key);
+  if (!e) return false;
+  if (e.until <= now) { authAttempts.delete(key); return false; }
+  return e.count >= max;
+}
+
+function recordAttempt(key: string, windowMs: number) {
+  const now = Date.now();
+  if (authAttempts.size > 2000) {
+    for (const [k, v] of authAttempts) if (v.until <= now) authAttempts.delete(k);
+  }
+  const e = authAttempts.get(key);
+  if (!e || e.until <= now) authAttempts.set(key, { count: 1, until: now + windowMs });
+  else e.count += 1;
+}
+
 export async function loginAction(_: FormState, fd: FormData): Promise<FormState> {
+  const key = `login:${await clientIp()}`;
+  if (isRateLimited(key, 10)) return { error: "Too many login attempts. Please try again in 10 minutes." };
   const email = String(fd.get("email") ?? "").trim().toLowerCase();
   const password = String(fd.get("password") ?? "");
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return { error: "Invalid email or password" };
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    recordAttempt(key, 10 * 60 * 1000);
+    return { error: "Invalid email or password" };
+  }
   if (user.blocked) return { error: "Your account has been suspended. Please contact support." };
+  authAttempts.delete(key);
   await createSession(user.id);
   const next = safeNext(fd.get("next"));
   redirect(next === "/" && user.role === "ADMIN" ? "/admin" : next);
@@ -39,6 +79,9 @@ const signupSchema = z.object({
 });
 
 export async function signupAction(_: FormState, fd: FormData): Promise<FormState> {
+  const sKey = `signup:${await clientIp()}`;
+  if (isRateLimited(sKey, 5)) return { error: "Too many signup attempts. Please try again later." };
+  recordAttempt(sKey, 15 * 60 * 1000);
   const p = signupSchema.safeParse(Object.fromEntries(fd));
   if (!p.success) return { error: p.error.issues[0].message };
   if (await prisma.user.findUnique({ where: { email: p.data.email } })) return { error: "An account with this email already exists. Please login." };
