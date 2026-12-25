@@ -1,6 +1,7 @@
 "use server";
 
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -17,30 +18,89 @@ const safeNext = (n: FormDataEntryValue | null) => {
   return s.startsWith("/") && !s.startsWith("//") ? s : "/";
 };
 
+
+const authAttempts = new Map<string, { count: number; until: number }>();
+
+async function clientIp(): Promise<string> {
+  const h = await headers();
+  const real = h.get("x-real-ip")?.trim();
+  if (real) return real.slice(0, 64);
+  const xff = h.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff.split(",").map((x) => x.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1].slice(0, 64);
+  }
+  return "local";
+}
+
+function isRateLimited(key: string, max: number): boolean {
+  const now = Date.now();
+  const e = authAttempts.get(key);
+  if (!e) return false;
+  if (e.until <= now) { authAttempts.delete(key); return false; }
+  return e.count >= max;
+}
+
+function recordAttempt(key: string, windowMs: number) {
+  const now = Date.now();
+  if (authAttempts.size > 2000) {
+    for (const [k, v] of authAttempts) if (v.until <= now) authAttempts.delete(k);
+  }
+  const e = authAttempts.get(key);
+  if (!e || e.until <= now) authAttempts.set(key, { count: 1, until: now + windowMs });
+  else e.count += 1;
+}
+
 export async function loginAction(_: FormState, fd: FormData): Promise<FormState> {
+  const key = `login:${await clientIp()}`;
+  if (isRateLimited(key, 10)) return { error: "Too many login attempts. Please try again in 10 minutes." };
   const email = String(fd.get("email") ?? "").trim().toLowerCase();
   const password = String(fd.get("password") ?? "");
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return { error: "Invalid email or password" };
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    recordAttempt(key, 10 * 60 * 1000);
+    return { error: "Invalid email or password" };
+  }
   if (user.blocked) return { error: "Your account has been suspended. Please contact support." };
+  authAttempts.delete(key);
   await createSession(user.id);
   const next = safeNext(fd.get("next"));
   redirect(next === "/" && user.role === "ADMIN" ? "/admin" : next);
 }
+
+import { REFERRAL_BONUS, newReferralCode } from "@/lib/referral";
 
 const signupSchema = z.object({
   name: z.string().trim().min(2, "Please enter your full name"),
   email: z.string().trim().toLowerCase().email("Enter a valid email"),
   phone: z.string().trim().regex(/^[+]?[0-9 ]{10,15}$/, "Enter a valid mobile number"),
   password: z.string().min(6, "Password must be at least 6 characters"),
+  ref: z.string().trim().toUpperCase().max(20).optional(),
 });
 
 export async function signupAction(_: FormState, fd: FormData): Promise<FormState> {
+  const sKey = `signup:${await clientIp()}`;
+  if (isRateLimited(sKey, 5)) return { error: "Too many signup attempts. Please try again later." };
+  recordAttempt(sKey, 15 * 60 * 1000);
   const p = signupSchema.safeParse(Object.fromEntries(fd));
   if (!p.success) return { error: p.error.issues[0].message };
   if (await prisma.user.findUnique({ where: { email: p.data.email } })) return { error: "An account with this email already exists. Please login." };
-  const user = await prisma.user.create({
-    data: { name: p.data.name, email: p.data.email, phone: p.data.phone, passwordHash: await bcrypt.hash(p.data.password, 10) },
+  const referrer = p.data.ref ? await prisma.user.findUnique({ where: { referralCode: p.data.ref } }) : null;
+  if (p.data.ref && !referrer) return { error: "This referral code is not valid" };
+  const user = await prisma.$transaction(async (tx) => {
+    const u = await tx.user.create({
+      data: {
+        name: p.data.name,
+        email: p.data.email,
+        phone: p.data.phone,
+        passwordHash: await bcrypt.hash(p.data.password, 10),
+        referralCode: await newReferralCode(p.data.name),
+        referredById: referrer?.id,
+        walletBalance: referrer ? REFERRAL_BONUS : 0,
+      },
+    });
+    if (referrer) await tx.walletTxn.create({ data: { userId: u.id, amount: REFERRAL_BONUS, kind: "REFERRAL", note: `Welcome bonus — referred by ${referrer.name}` } });
+    return u;
   });
   await createSession(user.id);
   redirect(safeNext(fd.get("next")));
