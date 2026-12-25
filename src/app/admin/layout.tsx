@@ -18,7 +18,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   return (
     <div className="min-h-screen bg-slate-100 lg:grid lg:grid-cols-[240px_1fr]">
       <aside className="bg-brand-900 text-white lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto">
-        <div className="flex items-center justify-between p-4"><Link href="/admin" className="rounded-xl bg-white px-2 py-1"><Logo name={s.siteName} /></Link></div>
+        <div className="flex items-center justify-between p-4"><div className="rounded-xl bg-white px-2 py-1"><Logo name={s.siteName} href="/admin" /></div></div>
         <nav className="flex gap-1 overflow-x-auto px-2 pb-3 lg:flex-col">
           {NAV.map(([href, label, I]) => (
             <Link key={href} href={href} className="flex shrink-0 items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold text-white/80 hover:bg-white/10 hover:text-white"><I className="h-4 w-4" /> {label}</Link>

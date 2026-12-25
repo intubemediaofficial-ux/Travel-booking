@@ -48,15 +48,17 @@ export default async function Dashboard() {
         ))}
       </div>
       <div className="mt-6 grid gap-6 xl:grid-cols-3">
-        <div className="card p-5 xl:col-span-2">
+        <div className="card min-w-0 p-5 xl:col-span-2">
           <h2 className="mb-4 font-bold">Bookings value — last 30 days</h2>
-          <div className="flex h-48 items-end gap-1">
-            {days.map((d) => (
-              <div key={d.key} className="group flex flex-1 flex-col items-center justify-end gap-1" title={`${d.key}: ${inr(d.v)}`}>
-                <div className="w-full rounded-t bg-gradient-to-t from-brand-600 to-brand-400" style={{ height: `${(d.v / max) * 100}%`, minHeight: d.v ? 4 : 1 }} />
-                <span className="text-[9px] text-slate-400">{d.label}</span>
-              </div>
-            ))}
+          <div className="overflow-x-auto">
+            <div className="flex h-48 min-w-[420px] items-end gap-1">
+              {days.map((d) => (
+                <div key={d.key} className="group flex flex-1 flex-col items-center justify-end gap-1" title={`${d.key}: ${inr(d.v)}`}>
+                  <div className="w-full rounded-t bg-gradient-to-t from-brand-600 to-brand-400" style={{ height: `${(d.v / max) * 100}%`, minHeight: d.v ? 4 : 1 }} />
+                  <span className="text-[9px] text-slate-400">{d.label}</span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
         <div className="card p-5">
